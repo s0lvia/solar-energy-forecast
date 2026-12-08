@@ -9,13 +9,10 @@ import pandas as pd
 import requests
 
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+# Observed weather on day D, used as model inputs (sunlight "actuals" come from NASA POWER).
 HOURLY_VARS = [
-    "shortwave_radiation",  # global horizontal irradiance (GHI), W/m²
-    "direct_radiation",
-    "diffuse_radiation",
-    "temperature_2m",       # °C
-    "cloud_cover",          # %
-    "relative_humidity_2m", # %
+    "temperature_2m",  # °C
+    "cloud_cover",     # %
 ]
 
 
@@ -72,11 +69,14 @@ NASA_POWER_URL = "https://power.larc.nasa.gov/api/temporal/daily/point"
 # Daily satellite-derived (CERES) surface sunlight. Unlike ERA5, it reflects real
 # aerosols, so Harmattan dust dimming shows up in it. Free, no key, ~1 week latency.
 # Docs: https://power.larc.nasa.gov/docs/services/api/temporal/daily/
-NASA_VARS = ["ALLSKY_SFC_SW_DWN", "CLRSKY_SFC_SW_DWN", "AOD_55", "T2M"]
+NASA_VARS = [
+    "ALLSKY_SFC_SW_DWN",  # surface sunlight, kWh/m²/day
+    "T2M",                # air temperature, °C
+]
 
 
 def fetch_nasa_power(lat: float, lon: float, start: str, end: str, cache: Path) -> pd.DataFrame:
-    """Daily insolation (kWh/m²/day), clear-sky insolation, aerosol depth, air temp."""
+    """Daily insolation (kWh/m²/day) and air temperature."""
     if cache.exists():
         return pd.read_csv(cache, parse_dates=["time"], index_col="time")
     params = {

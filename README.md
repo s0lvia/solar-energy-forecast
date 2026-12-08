@@ -1,79 +1,132 @@
-# Next-day solar energy forecast
+# Solar forecasting for Lagos homes, Harmattan dust included
 
-Predicts tomorrow's energy output (kWh) of a 5 kW rooftop PV system in Lagos,
-using free public weather data from [Open-Meteo](https://open-meteo.com/) (no API key).
+Tells a Lagos household with solar panels, a battery and a petrol generator
+**whether they'll need the generator tomorrow**, and roughly how much fuel it will
+cost. Under the hood: a day-ahead solar forecast checked honestly against satellite
+data, plus a look at how Harmattan dust trips up weather forecasts.
 
-## How it works
+All data is free and public (Open-Meteo, NASA POWER), with no API keys.
 
-1. **Data**: `solar/data.py` downloads hourly weather for 2022–2025:
-   - *observed* irradiance, temperature, cloud and humidity (ERA5 reanalysis, historical archive API)
-   - *day-ahead forecasts*: what the weather models predicted ~24 h before each hour
-     (previous-runs API; the archive starts 19 Jan 2024)
-2. **PV model**: `solar/pv.py` turns irradiance and temperature into power with a
-   transparent formula: capacity × (GHI / 1000) × temperature derate × (1 − 14 % losses).
-   Summed per day, it gives daily energy. Observed weather gives the "actual" energy.
-   Forecast weather gives a physical energy forecast.
-3. **Forecast**: `solar/forecast.py` builds one row per day *D*. The target is energy on
-   *D+1*, using only what's known at the end of *D*: past energy, today's weather,
-   seasonality, and the forecast for *D+1*.
-4. **Evaluate**: train on years before 2025, test on all of 2025 (unseen). Climatology
-   is computed from training years only, so no test information leaks in.
+```
+$ python plan.py
+Solar plan for Wednesday 09 December 2026  (lagos, 5 kW system)
+────────────────────────────────────────────────────────────
+Expected solar:    21.5 kWh   (likely 17.5 – 25.2 kWh)
+Your home needs:   15.0 kWh   (9.0 by day, 6.0 at night, 7.5 kWh battery)
+Solar covers the whole day above 15.7 kWh
+Harmattan season: dust today 146 μg/m³, aerosol depth 0.94
+────────────────────────────────────────────────────────────
+✅ Generator NOT needed (planning on a cautious 19.5 kWh, 80% confidence)
+```
 
-![Next-day forecast vs actual, rainy season 2025](docs/lagos_forecast.png)
+## Findings (tested on all of 2025, never seen in training)
 
-## Results (test year 2025, 365 days, mean 19.5 kWh/day)
+### 1. Weather forecasts miss Harmattan dust, but it can be corrected
 
-| Method | MAE (kWh) | Skill vs persistence |
-|---|---:|---:|
-| **Corrected day-ahead forecast** (ridge regression) | **1.85** | **35 %** |
-| Gradient boosting + day-ahead forecast | 2.16 | 24 % |
-| 7-day average | 2.18 | 23 % |
-| Climatology (typical day of year) | 2.26 | 20 % |
-| Day-ahead forecast → PV model (raw) | 2.32 | 18 % |
-| Gradient boosting, history only | 2.32 | 18 % |
-| Persistence (tomorrow = today) | 2.84 | 0 % |
+![Harmattan forecast error by dust level](docs/lagos_dust_bias.png)
 
-What the results show:
+During Harmattan (Dec–Feb), the raw weather forecast **over-predicts solar output as
+dust rises**: by about 0.2 kWh/day on low-dust days, but 1.8 kWh/day (around 10%) on
+the dustiest third of days. Weather models don't track real-time Saharan dust, so they
+expect more sunshine than actually gets through.
 
-- **History alone has a ceiling.** A boosted model trained on three years of past
-  energy can't beat a plain 7-day average: yesterday's sunshine says little
-  about tomorrow's clouds.
-- **The raw weather forecast is informative but miscalibrated.** It tracks actual output
-  best of all inputs (correlation 0.54), but it's biased low and swings too far,
-  especially in the June–September rainy season.
-- **A simple linear correction fixes most of that.** Correcting the forecast against
-  history is a standard technique called *Model Output Statistics*. With only about a
-  year of archived forecasts, the regularised linear model beats gradient boosting,
-  which overfits on so little data.
+The corrected forecast removes that dust-dependent bias: its error is a flat
+≈ +0.5 kWh at every dust level. It learns the effect from the season and recent output,
+because dust spells last for days. **Adding daily dust readings as extra
+inputs did *not* help further** (Harmattan error 1.74 vs 1.59 kWh). With one Harmattan
+season of training data, the extra inputs overfit. More seasons of archived forecasts
+may change this. Run it again next year.
+
+### 2. The forecast makes better generator calls
+
+For a home using 15 kWh/day (40% after dark) with a 7.5 kWh battery, the generator was
+actually needed on **77 of 365 days** in 2025. Deciding the evening before:
+
+| Decision based on | Correct calls | Missed (surprise outage) | False alarms |
+|---|---:|---:|---:|
+| **Corrected day-ahead forecast** | **79%** | **22** | **53** |
+| 7-day average | 65% | 28 | 98 |
+| Yesterday's output | 64% | 25 | 106 |
+
+`--confidence` sets the trade-off. At 0.9, missed days drop to 5, but false alarms rise
+to 143. Over the year, solar cut this home's generator fuel from about ₦4.4 million to
+₦230 thousand (at ₦1,000/L, 0.8 L/kWh).
+
+### 3. Forecast accuracy
 
 ![Test-year error by method](docs/lagos_mae.png)
 
-When you run it, charts are saved to `outputs/`: `*_seasonality.png`, `*_forecast.png` (rainy season), and `*_mae.png`.
+| Method | MAE (kWh/day) | Harmattan | Rest of year | Skill vs persistence |
+|---|---:|---:|---:|---:|
+| **Corrected day-ahead forecast** | **2.36** | **1.59** | **2.61** | **33%** |
+| … + Harmattan dust features | 2.43 | 1.74 | 2.66 | 30% |
+| Gradient boosting + forecast + dust | 2.69 | 2.20 | 2.85 | 23% |
+| Climatology (typical day of year) | 2.73 | 2.12 | 2.93 | 22% |
+| 7-day average | 2.78 | 1.98 | 3.04 | 20% |
+| Raw day-ahead forecast → PV model | 2.79 | 2.05 | 3.04 | 20% |
+| Gradient boosting, history only | 2.82 | 1.73 | 3.18 | 19% |
+| Persistence (tomorrow = today) | 3.49 | 2.53 | 3.81 | 0% |
+
+Mean output in 2025 was 17.9 kWh/day. The rainy season (Jun–Sep) is where forecasting is hardest:
+
+![Next-day forecast vs actual, rainy season 2025](docs/lagos_forecast.png)
+
+## Why the evaluation is honest
+
+Many solar-forecasting tutorials feed the model the *observed* weather of the day it's
+predicting, which isn't available in real life. Here:
+
+- The forecast for day D+1 uses only what was known by the end of day D. That
+  includes the weather forecast **as it was actually issued a day ahead**
+  ([previous-runs API](https://open-meteo.com/en/docs/previous-runs-api)), not a later re-analysis.
+- "Actual" output comes from **satellite-measured sunlight** (NASA POWER / CERES),
+  which includes real dust. My first version used ERA5 re-analysis, but ERA5 assumes average
+  dust levels, so it showed dusty days as *sunnier* (they're cloud-free) and hid the
+  effect entirely.
+- Training covers years before 2025; 2025 is held out. Seasonal averages come from training years only.
+
+## How it works
+
+| File | What it does |
+|---|---|
+| `solar/data.py` | Downloads and caches: ERA5 weather, day-ahead forecasts, NASA POWER satellite sunlight, CAMS dust, and live forecasts |
+| `solar/pv.py` | Sunlight + temperature → PV output (capacity × irradiance × temperature derate × 86%) |
+| `solar/forecast.py` | Inputs, the linear forecast correction ([Model Output Statistics](https://en.wikipedia.org/wiki/Model_output_statistics)), baselines, metrics |
+| `solar/household.py` | Daily energy balance (solar → loads → battery → generator), the generator decision, the backtest |
+| `solar/plots.py` | Charts |
+| `run.py` | Trains, evaluates and saves the model |
+| `plan.py` | Tomorrow's plan from live data |
 
 ## Run it
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python run.py                                   # Lagos (default)
-python run.py --name berlin --lat 52.52 --lon 13.41
-python run.py --capacity-kw 10
+
+python run.py      # first run downloads ~5 MB, trains, prints results, saves charts to outputs/
+python plan.py     # tomorrow's plan (run in the evening)
 ```
 
-The first run downloads about 3 MB and caches it in `data/`. Delete that folder to re-download.
+Describe your own home:
 
-## Caveats
+```bash
+python plan.py --load 12 --night-share 0.5 --battery 5 --petrol-price 1150
+python plan.py --confidence 0.9          # more cautious: fewer surprises, more generator runs
+```
 
-- "Actual" output is **simulated** from ERA5 reanalysis, not metered from a real
-  system. ERA5 is itself a model. Swap in real inverter logs to evaluate against
-  ground truth.
-- The PV model assumes a horizontal panel. Use [`pvlib`](https://pvlib-python.readthedocs.io/)
-  for tilt, azimuth and specific modules.
-- "Day-ahead" means each hourly value was forecast about 24 h before that hour, so it's
-  approximately what you'd have at the end of the previous day.
+Another city (trains a separate model):
 
-## Ideas to extend
+```bash
+python run.py --name abuja --lat 9.06 --lon 7.49
+python plan.py --name abuja
+```
 
-- Hourly instead of daily forecasts, or a 2–3 day horizon (`*_previous_day2`, `_day3`)
-- Prediction intervals (quantile regression) so you know how confident a forecast is
-- Compare several weather models (the `models=` parameter in the Open-Meteo API)
+## Limitations
+
+- Output is **simulated** from satellite sunlight, not metered. Real inverter logs
+  (Growatt, Victron, etc.) would be the true test.
+- Panels are assumed flat. Use [`pvlib`](https://pvlib-python.readthedocs.io/) for tilt and orientation.
+- The household model is simple: one day at a time, and the battery starts each day empty.
+- In `plan.py`, the last few days' output is estimated from Open-Meteo, because NASA's
+  satellite data arrives about a week late. That's a slightly different source than training used.
+- One test year and one training Harmattan season, so the numbers will move as data accumulates.

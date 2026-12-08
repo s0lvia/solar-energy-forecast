@@ -78,3 +78,28 @@ def plot_mae(scores: pd.DataFrame, path: Path):
     ax.grid(axis="y", visible=False)
     ax.set_xlim(0, s.max() * 1.25)
     _save(fig, path)
+
+
+def plot_dust_bias(dust_bias: pd.DataFrame, path: Path):
+    """Grouped bars: average forecast error by dust level, raw vs corrected."""
+    import numpy as np
+
+    x = np.arange(len(dust_bias))
+    w = 0.36
+    fig, ax = plt.subplots(figsize=(8, 3.8))
+    for offset, col, color in [(-w / 2, "Raw forecast error", BLUE),
+                               (w / 2, "Corrected forecast error", ORANGE)]:
+        bars = ax.bar(x + offset, dust_bias[col], width=w - 0.02, color=color,
+                      label=col.replace(" error", ""), edgecolor="white", linewidth=2)
+        ax.bar_label(bars, fmt="%+.1f", padding=3, color=TEXT)
+    ax.axhline(0, color=TEXT_2, lw=1)
+    ax.set_xticks(x, [f"{lvl} dust\n(AOD {a:.2f})" for lvl, a in
+                      zip(dust_bias.index, dust_bias["Aerosol depth"])])
+    ax.set_ylabel("Forecast − actual, kWh / day")
+    ax.set_title("Harmattan: weather forecasts over-predict solar as dust rises",
+                 loc="left", fontweight="bold")
+    ax.grid(axis="x", visible=False)
+    lo, hi = ax.get_ylim()
+    ax.set_ylim(min(lo, 0) * 1.2, max(hi, 0) * 1.25)
+    ax.legend(loc="upper left")
+    _save(fig, path)

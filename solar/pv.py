@@ -32,3 +32,21 @@ def pv_power_kw(
 def daily_energy_kwh(power_kw: pd.Series) -> pd.Series:
     """Hourly kW summed per day = kWh per day."""
     return power_kw.resample("D").sum()
+
+
+def daily_energy_from_insolation(
+    insolation_kwh_m2: pd.Series,
+    t_air: pd.Series,
+    capacity_kw: float = 5.0,
+    temp_coeff: float = -0.004,
+    system_losses: float = 0.14,
+    noct: float = 45.0,
+) -> pd.Series:
+    """Daily kWh from daily insolation (kWh/m²): the daily version of `pv_power_kw`.
+
+    Cell temperature uses the average irradiance over the ~8 most productive hours.
+    """
+    mean_irradiance = insolation_kwh_m2 * 1000.0 / 8.0
+    t_cell = t_air + (noct - 20.0) / 800.0 * mean_irradiance
+    temp_factor = 1.0 + temp_coeff * (t_cell - STC_TEMP)
+    return capacity_kw * insolation_kwh_m2 * temp_factor * (1.0 - system_losses)

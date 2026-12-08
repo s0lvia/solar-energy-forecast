@@ -11,12 +11,16 @@ from sklearn.linear_model import RidgeCV
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+HARMATTAN_MONTHS = [12, 1, 2]
+
 # Features for the corrected forecast: the raw day-ahead forecast plus a few
 # signals that help fix its bias and over-spread.
 CORRECTION_FEATURES = [
     "nwp_energy_kwh", "nwp_cloud_cover", "nwp_temperature_2m",
     "climatology", "energy_roll7", "energy_lag0", "doy_sin", "doy_cos",
 ]
+# Dust on day D, switched on only in Harmattan season (it is noise the rest of the year).
+DUST_FEATURES = ["harmattan", "aod_d0_h", "aod_roll3_h", "dust_d0_h", "dust_roll3_h"]
 
 
 def climatology(daily_kwh: pd.Series, window: int = 15) -> pd.Series:
@@ -28,11 +32,15 @@ def climatology(daily_kwh: pd.Series, window: int = 15) -> pd.Series:
     return smooth.iloc[window:-window]
 
 
-def build_features(daily: pd.DataFrame, clim: pd.Series, nwp: pd.DataFrame = None) -> pd.DataFrame:
+def build_features(daily: pd.DataFrame, clim: pd.Series, nwp: pd.DataFrame = None,
+                   dust: pd.DataFrame = None, dropna: bool = True) -> pd.DataFrame:
     """One row per day D. Target column `y` is energy on D+1.
 
-    `nwp` (optional) is indexed by the day being forecast, with daily aggregates of
-    the day-ahead forecast; it is shifted so row D carries the forecast for D+1.
+    daily: `energy_kwh` plus observed weather (`cloud_cover`, `temperature_2m`).
+    nwp:   indexed by the day being forecast, daily aggregates of the day-ahead
+           forecast; aligned so row D carries the forecast for D+1.
+    dust:  daily `dust` and `aerosol_optical_depth`, observed on day D.
+    dropna=False keeps the newest row (whose target is still unknown), for live use.
     """
     e = daily["energy_kwh"]
     f = pd.DataFrame(index=daily.index)
@@ -43,7 +51,7 @@ def build_features(daily: pd.DataFrame, clim: pd.Series, nwp: pd.DataFrame = Non
     f["energy_roll30"] = e.rolling(30).mean()
 
     # Day D's weather (observed, so legitimately known when forecasting D+1)
-    for col in ["cloud_cover", "relative_humidity_2m", "temperature_2m"]:
+    for col in ["cloud_cover", "temperature_2m"]:
         f[f"{col}_d0"] = daily[col]
     f["cloud_change"] = daily["cloud_cover"].diff()
 
@@ -55,22 +63,33 @@ def build_features(daily: pd.DataFrame, clim: pd.Series, nwp: pd.DataFrame = Non
     f["climatology"] = clim.reindex(doy).to_numpy()
 
     if nwp is not None:
-        nwp_next = nwp.reindex(daily.index).shift(-1)
+        nwp_next = nwp.reindex(target_day)
         for col in nwp.columns:
-            f[f"nwp_{col}"] = nwp_next[col]
+            f[f"nwp_{col}"] = nwp_next[col].to_numpy()
+
+    if dust is not None:
+        harm = target_day.month.isin(HARMATTAN_MONTHS).astype(float)
+        f["harmattan"] = harm
+        d = dust.reindex(daily.index)
+        for name, col in [("aod", "aerosol_optical_depth"), ("dust", "dust")]:
+            f[f"{name}_d0"] = d[col]
+            f[f"{name}_roll3"] = d[col].rolling(3).mean()
+            f[f"{name}_d0_h"] = f[f"{name}_d0"] * harm
+            f[f"{name}_roll3_h"] = f[f"{name}_roll3"] * harm
 
     f["y"] = e.shift(-1)
-    return f.dropna()
+    return f.dropna() if dropna else f
 
 
-def train_correction(X: pd.DataFrame, y: pd.Series):
+def train_correction(X: pd.DataFrame, y: pd.Series, features=CORRECTION_FEATURES):
     """Linear correction of the day-ahead forecast (a.k.a. Model Output Statistics).
 
     With only about one year of archived forecasts, a regularised linear model beats
     tree ensembles: few parameters, little overfitting.
     """
     model = make_pipeline(StandardScaler(), RidgeCV(alphas=np.logspace(-2, 3, 20)))
-    model.fit(X[CORRECTION_FEATURES], y)
+    model.fit(X[list(features)], y)
+    model.feature_names = list(features)
     return model
 
 
